@@ -39,6 +39,20 @@ jobs:
       DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      # Trading 212 co-trader (t212.py): off unless T212_ENABLED=on; practice account unless T212_MODE=live
+      T212_API_KEY: ${{ secrets.T212_API_KEY }}
+      T212_API_SECRET: ${{ secrets.T212_API_SECRET }}
+      T212_ENABLED: ${{ vars.T212_ENABLED }}
+      T212_MODE: ${{ vars.T212_MODE }}
+      T212_SIGNALS: ${{ vars.T212_SIGNALS }}
+      T212_PER_TRADE: ${{ vars.T212_PER_TRADE }}
+      T212_MAX_TRADES: ${{ vars.T212_MAX_TRADES }}
+      T212_MAX_OPEN: ${{ vars.T212_MAX_OPEN }}
+      T212_EXTENDED: ${{ vars.T212_EXTENDED }}
+      T212_MAX_SLIP: ${{ vars.T212_MAX_SLIP }}
+      T212_BUY_TIMEOUT_MIN: ${{ vars.T212_BUY_TIMEOUT_MIN }}
+      T212_FLAT_BY_CLOSE: ${{ vars.T212_FLAT_BY_CLOSE }}
+      T212_LIVE_UNPROVEN: ${{ vars.T212_LIVE_UNPROVEN }}
       # Optional tuning — set under Settings → Secrets and variables → Actions → Variables
       SCANNER_NAME: "$1-$20"
       MIN_PRICE: "1"
