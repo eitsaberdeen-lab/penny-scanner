@@ -132,6 +132,20 @@ class TestBuying(Base):
         self.assertEqual(self.api.calls, [])
         self.assertIn("regular US hours", lines[0])
 
+    def test_extended_buys_at_market_premarket_and_afterhours(self):
+        self.make(T212_EXTENDED="on")
+        for i, s in enumerate(("premarket", "afterhours")):
+            self.t.on_alert(alert("BUY", "BUY", sym="ABCD"), dict(PLAN), s)
+            self.assertEqual(self.api.calls[-1]["type"], "MARKET")
+            self.assertTrue(self.api.calls[-1]["extended"])
+            self.t.book["pos"].clear()
+
+    def test_never_buys_overnight(self):
+        self.make(T212_EXTENDED="on")
+        lines = self.t.on_alert(alert("BUY", "BUY"), dict(PLAN), "overnight")
+        self.assertEqual(self.api.calls, [])
+        self.assertIn("no overnight buys", lines[0])
+
     def test_not_on_t212(self):
         self.make()
         lines = self.t.on_alert(alert("BUY", "BUY", sym="ZZZZ"), dict(PLAN), "regular")
@@ -232,6 +246,42 @@ class TestLifecycle(Base):
         self.t.tick("regular")
         self.assertEqual(self.api.pos["ABCD_US_EQ"], 0)
         self.assertIn("closing time", self.notes[-1])
+
+    def test_afterhours_buy_kept_past_close_sold_before_afterhours_end(self):
+        self.make(T212_EXTENDED="on")
+        self.now[0] = datetime(2026, 12, 9, 16, 30, tzinfo=NY).timestamp()
+        self.t.on_alert(alert("BUY", "BUY"), dict(PLAN), "afterhours")
+        self.t.tick("afterhours")                       # market buy filled → stop placed
+        self.assertEqual(self.t.book["pos"]["ABCD"]["status"], "filled")
+        self.now[0] = datetime(2026, 12, 9, 19, 50, tzinfo=NY).timestamp()
+        self.t.tick("afterhours")
+        self.assertGreater(self.api.pos["ABCD_US_EQ"], 0)   # not yet
+        self.now[0] = datetime(2026, 12, 9, 19, 56, tzinfo=NY).timestamp()
+        self.t.tick("afterhours")
+        self.assertEqual(self.api.pos["ABCD_US_EQ"], 0)
+        self.assertTrue(self.api.calls[-1]["extended"])
+        self.assertIn("after-hours close", self.notes[-1])
+
+    def test_premarket_buy_sold_at_regular_close_afterhours_one_kept(self):
+        self.make(T212_EXTENDED="on")
+        self.now[0] = datetime(2026, 12, 9, 8, 0, tzinfo=NY).timestamp()
+        self.t.on_alert(alert("BUY", "BUY"), dict(PLAN), "premarket")
+        self.t.tick("premarket")
+        self.now[0] = datetime(2026, 12, 9, 15, 56, tzinfo=NY).timestamp()
+        self.t.tick("regular")
+        self.assertEqual(self.api.pos["ABCD_US_EQ"], 0)
+        self.assertFalse(self.api.calls[-1]["extended"])
+
+    def test_half_day_uses_scanner_clock(self):
+        early = lambda ts: "regular" if datetime.fromtimestamp(ts, NY).hour < 13 else "afterhours"
+        self.make()
+        self.t.session_fn = early
+        self.buy()
+        self.api.fill(1)
+        self.t.tick("regular")
+        self.now[0] = datetime(2026, 12, 9, 12, 56, tzinfo=NY).timestamp()
+        self.t.tick("regular")
+        self.assertEqual(self.api.pos["ABCD_US_EQ"], 0)
 
     def test_stop_replaced_if_missing(self):
         self.make()

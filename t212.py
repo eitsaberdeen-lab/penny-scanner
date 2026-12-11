@@ -10,7 +10,9 @@ What it does
   buy filled     → protective stop-sell (good till cancelled) at the scanner's stop
   TAKE PROFIT    → market-sell half (or 3/4 once target 2 is hit), new stop for the rest
   SELL/STOP/EXIT → cancel the stop, market-sell everything the bot bought
-  15:55 ET       → sells anything still open (T212_FLAT_BY_CLOSE=on), the scanner's plans are intraday
+  pre/after-hours → market buy with extendedHours (T212_EXTENDED=on); overnight buys are skipped
+  15:55 ET       → sells anything bought before the close (T212_FLAT_BY_CLOSE=on), the plans are intraday
+  19:55 ET       → sells anything bought after-hours (half-days: 5 min before each session ends)
 It only ever sells shares it bought itself, never your other holdings.
 
 Settings (GitHub → Settings → Secrets and variables → Actions)
@@ -48,6 +50,21 @@ BUY_KINDS = ("BUY", "ENTRY", "PARABOLIC", "BLACKSWAN", "RUNNER")
 SELL_ALL_KINDS = ("STOP", "SELL", "EXIT")
 # seconds between calls, from the API docs (per account)
 MIN_GAP = {"positions": 1.1, "summary": 5.1, "instruments": 50.5, "limit": 2.1, "stop": 2.1, "order": 1.1}
+
+
+def default_session(ts: float) -> str | None:
+    """US sessions by the clock (no holidays); the scanner passes its own session_at instead."""
+    t = datetime.fromtimestamp(ts, NY)
+    if t.weekday() >= 5:
+        return None
+    hm = (t.hour, t.minute)
+    if (4, 0) <= hm < (9, 30):
+        return "premarket"
+    if (9, 30) <= hm < (16, 0):
+        return "regular"
+    if (16, 0) <= hm < (20, 0):
+        return "afterhours"
+    return None
 
 
 class OrderUnclear(Exception):
@@ -166,7 +183,7 @@ class Api:
 
 class Trader:
     def __init__(self, env=None, api: Api | None = None, notify=None, state: dict | None = None,
-                 fx_fetch=None, clock=time.time) -> None:
+                 fx_fetch=None, clock=time.time, session_fn=None) -> None:
         env = os.environ if env is None else env
         self.enabled = _on(env, "T212_ENABLED")
         self.mode = "live" if (env.get("T212_MODE") or "").strip().lower() == "live" else "practice"
@@ -188,6 +205,7 @@ class Trader:
         self.notify = notify or (lambda text: None)
         self.fx_fetch = fx_fetch or yahoo_fx
         self.clock = clock
+        self.session_fn = session_fn or default_session   # the scanner passes its own (holidays, half-days)
         self.state: dict = {}
         self.attach(state if state is not None else {})
         self.tickers: dict[str, dict] | None = None
@@ -292,6 +310,9 @@ class Trader:
         price = al.price or plan.get("entry")
         if not price or plan["stop"] >= price:
             return [f"{pre} stop is not below the price, not buying"]
+        if session not in ("regular", "premarket", "afterhours"):
+            return [f"{pre} skipped, no {session or 'market'} buys (a market order would wait for the next "
+                    "session and fill at an unknown price)"]
         if session != "regular" and not self.extended:
             return [f"{pre} skipped, buys only in regular US hours (T212_EXTENDED is off)"]
         if self.book["days"].get(self.today(), 0) >= self.max_trades:
@@ -314,7 +335,7 @@ class Trader:
         before, _ = self.held_qty(ticker)
         rec = {"sym": sym, "ticker": ticker, "want": qty, "before": before, "qty": 0, "ts": self.clock(),
                "stop": tick_round(plan["stop"]), "status": "pending", "id": None, "stop_id": None, "closing": 0.0,
-               "unclear": 0}
+               "unclear": 0, "session": session}
         try:
             if session == "regular":
                 o = self.api.limit(ticker, qty, limit)
@@ -417,18 +438,24 @@ class Trader:
             active = {o.get("id"): o for o in self.api.active_orders()}
             for sym, rec in list(self.book["pos"].items()):
                 self.check(rec, active, session)
-            if self.flat_by_close and self.near_close():
+            ending = self.session_ending() if self.flat_by_close else None
+            if ending:
                 for rec in list(self.book["pos"].values()):
-                    if rec["status"] == "filled" and rec["qty"] > 0:
-                        sold = self.sell(rec, 1.0, "regular")
+                    # regular close: sell what was bought pre-market or in the day; after-hours close: the rest
+                    if (rec["status"] == "filled" and rec["qty"] > 0
+                            and (ending == "afterhours" or rec.get("session") != "afterhours")):
+                        sold = self.sell(rec, 1.0, ending)
                         if sold:
-                            self.notify(f"🤖 Trading 212 ({self.label}): closing time, sold {sold:,.0f} {rec['sym']}")
+                            what = "after-hours close" if ending == "afterhours" else "closing time"
+                            self.notify(f"🤖 Trading 212 ({self.label}): {what}, sold {sold:,.0f} {rec['sym']}")
         except ApiError as e:
             log.warning("Trading 212 check failed: %s", e)
 
-    def near_close(self) -> bool:
-        t = datetime.fromtimestamp(self.clock(), NY)
-        return t.weekday() < 5 and (15, 55) <= (t.hour, t.minute) < (16, 0)
+    def session_ending(self) -> str | None:
+        """'regular' or 'afterhours' in that session's last 5 minutes, else None."""
+        now = self.clock()
+        s = self.session_fn(now)
+        return s if s in ("regular", "afterhours") and self.session_fn(now + 300) != s else None
 
     def check(self, rec: dict, active: dict, session: str | None) -> None:
         sym = rec["sym"]
